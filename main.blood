@@ -3,8 +3,14 @@ namespace hemoglowbin
 
 priv const USAGE: str = "usage: hemoglowbin run | status | on | off"
 
-/// What reading a camera needs, on either system.
-bundle CameraIo = { hemoglowbin.camera.macos.CoreMediaIo, hemoglowbin.camera.linux.Inotify, std.sys.Fs }
+/// The real camera and light, with the C libraries they call.
+bundle Devices = {
+    hemoglowbin.camera.Camera.Live,
+    hemoglowbin.camera.macos.CoreMediaIo,
+    hemoglowbin.camera.linux.Inotify,
+    hemoglowbin.light.Light.Live,
+    hemoglowbin.light.Hid,
+}
 
 /// The last camera reading, kept to log only changes.
 @derive(Copy, Eq, Show)
@@ -14,8 +20,15 @@ enum Reading {
     Broken,
 }
 
-priv fn read_camera(mut monitor: hemoglowbin.camera.Monitor) -> Reading needs { CameraIo } {
-    try { .Seen(monitor.read()?) } catch { hemoglowbin.camera.Error.Unavailable => .Broken }
+/// What `run` keeps from one tick to the next.
+@derive(Copy)
+struct Follow {
+    state: hemoglowbin.follower.State
+    reading: Reading
+}
+
+priv fn read_camera() -> Reading needs { hemoglowbin.camera.Camera } {
+    try { .Seen(hemoglowbin.camera.Camera.read()?) } catch { hemoglowbin.camera.Error.Unavailable => .Broken }
 }
 
 priv fn camera_word(r: Reading) -> str {
@@ -33,43 +46,43 @@ priv fn light_word(l: hemoglowbin.protocol.Light) -> str {
     }
 }
 
-priv fn run() needs { CameraIo, hemoglowbin.light.Hid, std.sys.Clock, std.sys.Stdio } {
-    let monitor = hemoglowbin.camera.Monitor.new()
-    let state = hemoglowbin.follower.State.Start
-    let reading = Reading.Start
+priv fn run() needs { hemoglowbin.camera.Camera, hemoglowbin.light.Light, std.sys.Clock, std.sys.Stdio } {
+    let f = Follow { state: .Start, reading: .Start }
     while true {
-        let next = read_camera(mut monitor)
-        if next != reading {
-            std.sys.Stdio.eprintln("camera ${camera_word(next)}")
-        }
-        reading = next
-        if reading is .Seen(camera) {
-            state = state.observe(camera, std.sys.Clock.now())
-            if state.command() is .Some(light) {
-                let failing = state.failing()
-                state = try {
-                    let _ = hemoglowbin.light.set(light)?
-                    std.sys.Stdio.eprintln("light ${light_word(light)}")
-                    state.settle(.Delivered)
-                } catch {
-                    e => {
-                        if !failing {
-                            std.sys.Stdio.eprintln("light ${light_word(light)} failed: $e; retrying")
-                        }
-                        state.settle(.Failed)
-                    }
-                }
-            }
-        }
+        tick(mut f)
         std.time.sleep(std.time.seconds(1))
     }
 }
 
-priv fn status() -> u8 needs { CameraIo, hemoglowbin.light.Hid, std.sys.Stdio } fails { std.sys.IoError } {
-    let monitor = hemoglowbin.camera.Monitor.new()
-    let camera = read_camera(mut monitor)
+/// Reads the camera once and sends the light whatever command is due.
+priv fn tick(mut f: Follow) needs { hemoglowbin.camera.Camera, hemoglowbin.light.Light, std.sys.Clock, std.sys.Stdio } {
+    let next = read_camera()
+    if next != f.reading {
+        std.sys.Stdio.eprintln("camera ${camera_word(next)}")
+    }
+    f.reading = next
+    let .Seen(camera) = next else { return }
+    f.state = f.state.observe(camera, std.sys.Clock.now())
+    let .Some(light) = f.state.command() else { return }
+    let outcome: hemoglowbin.follower.Outcome = try {
+        let _ = hemoglowbin.light.Light.set(light)?
+        std.sys.Stdio.eprintln("light ${light_word(light)}")
+        .Delivered
+    } catch {
+        e => {
+            if !f.state.failing() {
+                std.sys.Stdio.eprintln("light ${light_word(light)} failed: $e; retrying")
+            }
+            .Failed
+        }
+    }
+    f.state = f.state.settle(outcome)
+}
+
+priv fn status() -> u8 needs { hemoglowbin.camera.Camera, hemoglowbin.light.Light, std.sys.Stdio } fails { std.sys.IoError } {
+    let camera = read_camera()
     std.sys.Stdio.write_out("camera: ${camera_word(camera)}\n")?
-    let light = try hemoglowbin.light.state()
+    let light = try hemoglowbin.light.Light.state()
     let word = match light {
         .Ok(l) => light_word(l),
         .Err(e) => "error: $e",
@@ -78,9 +91,9 @@ priv fn status() -> u8 needs { CameraIo, hemoglowbin.light.Hid, std.sys.Stdio } 
     if light.is_ok() && camera != .Broken { 0 } else { 1 }
 }
 
-priv fn switch(light: hemoglowbin.protocol.Light) -> u8 needs { hemoglowbin.light.Hid, std.sys.Stdio } {
+priv fn switch(light: hemoglowbin.protocol.Light) -> u8 needs { hemoglowbin.light.Light, std.sys.Stdio } {
     try {
-        std.sys.Stdio.eprintln("light: ${light_word(hemoglowbin.light.set(light)?)}")
+        std.sys.Stdio.eprintln("light: ${light_word(hemoglowbin.light.Light.set(light)?)}")
         0
     } catch {
         e => {
@@ -91,7 +104,7 @@ priv fn switch(light: hemoglowbin.protocol.Light) -> u8 needs { hemoglowbin.ligh
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, hemoglowbin.camera.macos.CoreMediaIo, hemoglowbin.camera.linux.Inotify, hemoglowbin.light.Hid } {
+    provide { std.sys.Host, Devices } {
         let args = std.os.args()
         let command = if args.len() == 1 { args[0].clone() } else { "" }
         match command {

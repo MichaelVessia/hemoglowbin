@@ -6,20 +6,20 @@ pub enum Error {
     Unavailable,
 }
 
-/// What must be kept between readings. Only Linux uses it.
-pub struct Monitor {
-    priv watch: hemoglowbin.camera.linux.Watch
+pub service Camera {
+    fn read() -> hemoglowbin.follower.Camera fails { Error };
 }
 
-pub fn Monitor.new() -> Monitor {
-    Monitor { watch: hemoglowbin.camera.linux.Watch.new("/dev") }
-}
-
-pub fn Monitor.read(mut m: Monitor) -> hemoglowbin.follower.Camera needs { hemoglowbin.camera.macos.CoreMediaIo, hemoglowbin.camera.linux.Inotify, std.sys.Fs } fails { Error } {
-    let active = if std.os.target() is .MacOs {
-        hemoglowbin.camera.macos.active()?
-    } else {
-        m.watch.poll()?
+/// Asks CoreMediaIO on macOS, and watches the video nodes in /dev on Linux.
+pub layer Camera.Live: Camera needs { hemoglowbin.camera.macos.CoreMediaIo, hemoglowbin.camera.linux.Inotify, std.sys.Fs } {
+    /// What Linux keeps between readings.
+    let watch: std.sync.Shared<std.sync.Mutex<hemoglowbin.camera.linux.Watch>> = std.sync.Shared.new_mutex(hemoglowbin.camera.linux.Watch.new("/dev"))
+    fn read() -> hemoglowbin.follower.Camera fails { Error } {
+        let active = if std.os.target() is .MacOs {
+            hemoglowbin.camera.macos.active()?
+        } else {
+            std.sync.Shared.with_mutex(watch) { mut w => w.poll()? }
+        }
+        if active { .Active } else { .Idle }
     }
-    if active { .Active } else { .Idle }
 }

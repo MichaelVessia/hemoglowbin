@@ -31,13 +31,19 @@ pub enum Error {
     Protocol(hemoglowbin.protocol.Error),
 }
 
-pub fn state() -> hemoglowbin.protocol.Light needs { Hid } fails { Error } {
-    parse(exchange(hemoglowbin.protocol.get_request())?)?
+pub service Light {
+    fn state() -> hemoglowbin.protocol.Light fails { Error };
+    /// Sets the light and returns the state it reports back.
+    fn set(light: hemoglowbin.protocol.Light) -> hemoglowbin.protocol.Light fails { Error };
 }
 
-/// Sets the light and returns the state it reports back.
-pub fn set(light: hemoglowbin.protocol.Light) -> hemoglowbin.protocol.Light needs { Hid } fails { Error } {
-    parse(exchange(hemoglowbin.protocol.put_request(light))?)?
+pub layer Light.Live: Light needs { Hid } {
+    fn state() -> hemoglowbin.protocol.Light fails { Error } {
+        parse(exchange(hemoglowbin.protocol.get_request())?)?
+    }
+    fn set(light: hemoglowbin.protocol.Light) -> hemoglowbin.protocol.Light fails { Error } {
+        parse(exchange(hemoglowbin.protocol.put_request(light))?)?
+    }
 }
 
 priv fn parse(body: str) -> hemoglowbin.protocol.Light fails { Error } {

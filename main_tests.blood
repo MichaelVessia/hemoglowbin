@@ -1,0 +1,134 @@
+namespace hemoglowbin
+
+/// A camera and a light in memory. Like the real light, it answers with the state it was set to.
+@derive(Copy)
+struct Desk {
+    camera: Option<hemoglowbin.follower.Camera>
+    light: hemoglowbin.protocol.Light
+    plugged: bool
+    sent: u64
+}
+
+service DeskControl {
+    /// `.None` makes the camera unreadable.
+    fn set_camera(camera: Option<hemoglowbin.follower.Camera>);
+    fn plug(plugged: bool);
+    /// Changes the light by hand.
+    fn press(light: hemoglowbin.protocol.Light);
+    fn light() -> hemoglowbin.protocol.Light;
+    /// How many commands the light was sent, delivered or not.
+    fn sent() -> u64;
+}
+
+layer Desk.Memory: hemoglowbin.camera.Camera, hemoglowbin.light.Light, DeskControl {
+    let desk: std.sync.Shared<std.sync.Mutex<Desk>> = std.sync.Shared.new_mutex(Desk { camera: .Some(.Idle), light: .On, plugged: true, sent: 0 })
+    fn read() -> hemoglowbin.follower.Camera fails { hemoglowbin.camera.Error } {
+        std.sync.Shared.with_mutex(desk) { mut d => d.camera } ?? fail .Unavailable
+    }
+    fn state() -> hemoglowbin.protocol.Light fails { hemoglowbin.light.Error } {
+        std.sync.Shared.with_mutex(desk) { mut d =>
+            if !d.plugged {
+                fail .NotFound
+            }
+            d.light
+        }
+    }
+    fn set(light: hemoglowbin.protocol.Light) -> hemoglowbin.protocol.Light fails { hemoglowbin.light.Error } {
+        std.sync.Shared.with_mutex(desk) { mut d =>
+            d.sent += 1
+            if !d.plugged {
+                fail .NotFound
+            }
+            d.light = light
+            light
+        }
+    }
+    fn set_camera(camera: Option<hemoglowbin.follower.Camera>) {
+        std.sync.Shared.with_mutex(desk) { mut d => d.camera = camera }
+    }
+    fn plug(plugged: bool) {
+        std.sync.Shared.with_mutex(desk) { mut d => d.plugged = plugged }
+    }
+    fn press(light: hemoglowbin.protocol.Light) {
+        std.sync.Shared.with_mutex(desk) { mut d => d.light = light }
+    }
+    fn light() -> hemoglowbin.protocol.Light {
+        std.sync.Shared.with_mutex(desk) { mut d => d.light }
+    }
+    fn sent() -> u64 {
+        std.sync.Shared.with_mutex(desk) { mut d => d.sent }
+    }
+}
+
+bundle Bench = { Desk.Memory, std.sys.Clock.Test, std.sys.Stdio.Capture }
+
+/// Ticks once a second, `n` times, as `run` does.
+priv fn ticks(mut f: Follow, n: u64) needs { hemoglowbin.camera.Camera, hemoglowbin.light.Light, std.sys.Clock, std.sys.Stdio } {
+    for _ in 0..n {
+        tick(mut f)
+        std.time.sleep(std.time.seconds(1))
+    }
+}
+
+test "the light follows the camera and leaves a manual change alone" {
+    provide { Bench } {
+        let f = Follow { state: .Start, reading: .Start }
+        ticks(mut f, 2)
+        assert DeskControl.light() == .Off
+        DeskControl.set_camera(.Some(.Active))
+        ticks(mut f, 1)
+        assert DeskControl.light() == .On
+        DeskControl.press(.Off)
+        ticks(mut f, 10)
+        assert DeskControl.light() == .Off
+        DeskControl.press(.On)
+        DeskControl.set_camera(.Some(.Idle))
+        ticks(mut f, 3)
+        assert DeskControl.light() == .On
+        ticks(mut f, 1)
+        assert DeskControl.light() == .Off
+        assert DeskControl.sent() == 3
+        assert std.sys.Stdio.Capture.stderr_text()? == "camera idle\nlight off\ncamera active\nlight on\ncamera idle\nlight off\n"
+    }
+}
+
+test "an unplugged light is retried each tick, reported once, and set when it is back" {
+    provide { Bench } {
+        let f = Follow { state: .Start, reading: .Start }
+        DeskControl.plug(false)
+        ticks(mut f, 3)
+        assert DeskControl.sent() == 3
+        DeskControl.plug(true)
+        ticks(mut f, 2)
+        assert DeskControl.sent() == 4
+        assert DeskControl.light() == .Off
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert log.split("retrying").len() == 2
+        assert log.ends_with("light off\n")
+    }
+}
+
+test "an unreadable camera is reported once and leaves the light alone" {
+    provide { Bench } {
+        let f = Follow { state: .Start, reading: .Start }
+        DeskControl.set_camera(.Some(.Active))
+        ticks(mut f, 1)
+        DeskControl.set_camera(.None)
+        ticks(mut f, 10)
+        assert DeskControl.light() == .On
+        assert DeskControl.sent() == 1
+        assert std.sys.Stdio.Capture.stderr_text()? == "camera active\nlight on\ncamera error\n"
+    }
+}
+
+test "status prints both states and fails if either is unknown" {
+    provide { Bench } {
+        assert status()? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "camera: idle\nlight: on\n"
+        DeskControl.plug(false)
+        assert status()? == 1
+        DeskControl.plug(true)
+        DeskControl.set_camera(.None)
+        assert status()? == 1
+    }
+}
