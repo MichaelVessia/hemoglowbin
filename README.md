@@ -23,7 +23,7 @@ written in [Blood](https://blood-lang.org).
 Add the flake input:
 
 ```nix
-inputs.hemoglowbin.url = "git+ssh://git@github.com/MichaelVessia/hemoglowbin.git?ref=main";
+inputs.hemoglowbin.url = "github:MichaelVessia/hemoglowbin";
 ```
 
 Enable the service in Home Manager, on macOS or Linux:
