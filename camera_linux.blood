@@ -1,0 +1,135 @@
+/// Camera state on Linux: does any process hold /dev/video* open?
+///
+/// One inotify watch on the device directory tells us when a video node is opened, closed, added
+/// or removed. Only then do we walk /proc/*/fd, so an idle tick costs one non-blocking read.
+/// We never open a video device ourselves.
+namespace hemoglowbin.camera.linux
+
+/// IN_NONBLOCK | IN_CLOEXEC
+priv const INIT_FLAGS: i32 = 0x80800
+/// IN_OPEN | IN_CLOSE | IN_CREATE | IN_DELETE
+priv const EVENTS: u32 = 0x338
+priv const OVERFLOW: u32 = 0x4000
+priv const EAGAIN: i32 = 11
+/// wd, mask, cookie and name length, each 32 bits. The name follows.
+priv const HEADER: u64 = 16
+
+pub extern service Inotify {
+    @target(os: "linux")
+    fn init(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1"
+    /// `path` ends with a NUL byte.
+    @target(os: "linux")
+    fn add(fd: i32, @ptr path: [u8], mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
+    @target(os: "linux")
+    fn read(fd: i32, mut events: [u8]) -> i64 fails { std.os.Errno } = "read"
+    @target(os: "linux")
+    fn close(fd: i32) -> i32 = "close"
+}
+
+pub struct Watch {
+    priv dir: str
+    priv fd: Option<i32>
+    priv stale: bool
+    /// Scans in a row that found a holder. PipeWire and WirePlumber open video nodes for a moment
+    /// to probe them, so one scan is not enough: active needs a second, fresh scan that agrees.
+    priv seen: u8
+}
+
+pub fn Watch.new(dir: str) -> Watch {
+    Watch { dir: dir.clone(), fd: .None, stale: true, seen: 0 }
+}
+
+pub fn Watch.poll(mut w: Watch) -> bool needs { Inotify, std.sys.Fs } fails { hemoglowbin.camera.Error } {
+    drain(mut w)?
+    if due(w) {
+        record(mut w, held(w.dir)?)
+    }
+    active(w)
+}
+
+/// Whether the last scan can no longer be trusted.
+priv fn due(w: Watch) -> bool {
+    w.stale || w.seen == 1
+}
+
+priv fn active(w: Watch) -> bool {
+    w.seen == 2
+}
+
+priv fn record(mut w: Watch, found: bool) {
+    w.stale = false
+    w.seen = if !found { 0 } else if w.seen == 0 { 1 } else { 2 }
+}
+
+/// Reads every pending event, opening the watch first if there is none.
+priv fn drain(mut w: Watch) needs { Inotify } fails { hemoglowbin.camera.Error } {
+    let fd = match w.fd {
+        .Some(fd) => fd,
+        .None => {
+            let fd = open(w.dir)?
+            w.fd = .Some(fd)
+            w.stale = true
+            fd
+        },
+    }
+    let events: Vec<u8> = Vec.filled(4096, 0)
+    while true {
+        let n = try { Inotify.read(fd, mut events)? } catch {
+            std.os.Errno { code } => {
+                if code == EAGAIN {
+                    return
+                }
+                let _ = Inotify.close(fd)
+                w.fd = .None
+                fail .Unavailable
+            }
+        }
+        if video_changed(events[0..n.to_u64()]) {
+            w.stale = true
+        }
+    }
+}
+
+priv fn open(dir: str) -> i32 needs { Inotify } fails { hemoglowbin.camera.Error } {
+    let fd = try { Inotify.init(INIT_FLAGS)? } catch { _ => fail .Unavailable }
+    try {
+        let _ = Inotify.add(fd, std.bytes.of_str("$dir\0"), EVENTS)?
+        fd
+    } catch {
+        _ => {
+            let _ = Inotify.close(fd)
+            fail .Unavailable
+        }
+    }
+}
+
+/// Whether a batch of inotify events touches a video node, or lost events that might.
+priv fn video_changed(events: [u8]) -> bool {
+    let at: u64 = 0
+    while at + HEADER <= events.len() {
+        let mask = std.bytes.load_u32_le(events, at + 4)
+        let len = std.bytes.load_u32_le(events, at + 12).to_u64()
+        let name = events[at + HEADER..at + HEADER + len]
+        if mask & OVERFLOW != 0 || std.bytes.starts_with(name, b"video") {
+            return true
+        }
+        at += HEADER + len
+    }
+    false
+}
+
+/// Whether some process has a video node in `dir` open. Entries of /proc that are
+/// not processes, or that we may not inspect, list nothing.
+priv fn held(dir: str) -> bool needs { std.sys.Fs } fails { hemoglowbin.camera.Error } {
+    let processes = try { std.sys.Fs.list("/proc")? } catch { _ => fail .Unavailable }
+    let node = "$dir/video"
+    for p in processes {
+        let fds = "/proc/${p.name}/fd"
+        for f in std.sys.Fs.list(fds) ?? Vec.new() {
+            if (std.sys.Fs.read_link("$fds/${f.name}") ?? "").starts_with(node) {
+                return true
+            }
+        }
+    }
+    false
+}

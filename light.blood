@@ -1,0 +1,79 @@
+/// The light over USB HID. Each call opens the device, does one exchange and closes it, so no
+/// handle is held between commands and Elgato's own app can use the light too.
+namespace hemoglowbin.light
+
+priv const VENDOR: u16 = 0x0fd9
+priv const PRODUCT: u16 = 0x00a0
+priv const READ_TIMEOUT_MS: i32 = 1000
+
+@repr(transparent) @derive(Copy)
+pub struct Device {
+    priv raw: u64
+}
+
+pub extern service Hid {
+    fn init() -> i32 = "hid_init"
+    /// hidapi seizes the device on macOS unless told otherwise.
+    @target(os: "macos")
+    fn set_open_exclusive(exclusive: i32) = "hid_darwin_set_open_exclusive"
+    fn open(vendor: u16, product: u16, @ptr serial: Option<[u32]>) -> Option<Device> = "hid_open"
+    fn write(device: Device, data: [u8]) -> i32 = "hid_write"
+    fn read_timeout(device: Device, mut data: [u8], ms: i32) -> i32 = "hid_read_timeout"
+    fn close(device: Device) = "hid_close"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    NotFound,
+    Write,
+    Read,
+    Timeout,
+    Protocol(hemoglowbin.protocol.Error),
+}
+
+pub fn state() -> hemoglowbin.protocol.Light needs { Hid } fails { Error } {
+    parse(exchange(hemoglowbin.protocol.get_request())?)?
+}
+
+/// Sets the light and returns the state it reports back.
+pub fn set(light: hemoglowbin.protocol.Light) -> hemoglowbin.protocol.Light needs { Hid } fails { Error } {
+    parse(exchange(hemoglowbin.protocol.put_request(light))?)?
+}
+
+priv fn parse(body: str) -> hemoglowbin.protocol.Light fails { Error } {
+    try { hemoglowbin.protocol.parse_state(body)? } catch { e => fail .Protocol(e) }
+}
+
+priv fn exchange(request: str) -> str needs { Hid } fails { Error } {
+    if Hid.init() != 0 {
+        fail .NotFound
+    }
+    if std.os.target() is .MacOs {
+        Hid.set_open_exclusive(0)
+    }
+    let .Some(device) = Hid.open(VENDOR, PRODUCT, .None) else { fail .NotFound }
+    defer Hid.close(device)
+    if Hid.write(device, hemoglowbin.protocol.encode(request)) < 0 {
+        fail .Write
+    }
+    let reply = hemoglowbin.protocol.Reply.new()
+    let buf: Vec<u8> = Vec.filled(hemoglowbin.protocol.REPORT_LEN, 0)
+    while true {
+        let n = Hid.read_timeout(device, mut buf, READ_TIMEOUT_MS)
+        if n == 0 {
+            fail .Timeout
+        }
+        if n < 0 {
+            fail .Read
+        }
+        let added = try {
+            reply.add(hemoglowbin.protocol.Frame.parse(buf[0..n.to_u64()])?)?
+        } catch {
+            e => fail .Protocol(e)
+        }
+        if added is .Some(body) {
+            return body
+        }
+    }
+    fail .Read
+}

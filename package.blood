@@ -1,0 +1,9 @@
+Package {
+    name: "hemoglowbin"
+    entry: "hemoglowbin.main"
+    ffi: Ffi {
+        symbols: ["hid_*", "CMIO*", "inotify_*", "read", "close"]
+        macos: Link { libs: ["hidapi"], frameworks: ["CoreMediaIO", "CoreFoundation"] }
+        linux: Link { libs: ["hidapi-hidraw"] }
+    }
+}

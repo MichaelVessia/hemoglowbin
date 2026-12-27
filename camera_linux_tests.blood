@@ -1,0 +1,98 @@
+namespace hemoglowbin.camera.linux
+
+priv fn event(mask: u32, name: [u8]) -> Vec<u8> {
+    let e: Vec<u8> = Vec.new()
+    e.push_u32_le(1)
+    e.push_u32_le(mask)
+    e.push_u32_le(0)
+    e.push_u32_le(16)
+    for i in 0..16 {
+        e.push(if i < name.len() { name[i] } else { 0 })
+    }
+    e
+}
+
+test "only events on video nodes matter, wherever they are in the batch" {
+    assert !video_changed(b"")
+    assert !video_changed(event(0x20, b"audio0"))
+    assert video_changed(event(0x20, b"video0"))
+    let batch = event(0x20, b"audio0")
+    batch.append_copy(event(0x8, b"video12"))
+    assert video_changed(batch)
+}
+
+test "lost events count as a change" {
+    assert video_changed(event(0x4000, b""))
+}
+
+test "active needs two scans that agree, idle needs one" {
+    let w = Watch.new("/dev")
+    record(mut w, true)
+    assert !active(w) && due(w)
+    record(mut w, true)
+    assert active(w) && !due(w)
+    record(mut w, false)
+    assert !active(w) && !due(w)
+    record(mut w, true)
+    record(mut w, false)
+    assert !active(w) && !due(w)
+}
+
+/// Reads events, scans if one is due, and returns (scanned, active).
+priv fn step(mut w: Watch) -> (bool, bool) needs { Inotify, std.sys.Fs } fails { hemoglowbin.camera.Error } {
+    drain(mut w)?
+    let scanned = due(w)
+    (scanned, w.poll()?)
+}
+
+/// Holds `path` open in this process while the watch takes two steps.
+priv fn hold(mut w: Watch, path: str) -> ((bool, bool), (bool, bool)) needs { Inotify, std.sys.Fs } fails { hemoglowbin.camera.Error, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let first = step(mut w)?
+    (first, step(mut w)?)
+}
+// The "devices" are plain files: the watch only sees their names and who holds them open.
+@target(os: "linux") @timeout(ms: 10000)
+test "a node held by this or another process is seen, with no scan while nothing changes" {
+    provide { std.sys.Host, Inotify } {
+        let tmp = std.r#test.TempDir.with_prefix("hemoglowbin-dev-")?
+        defer tmp.close()?
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let w = Watch.new(dir)
+        assert step(mut w)? == (true, false)
+        assert step(mut w)? == (false, false)
+
+        std.sys.write_text("$dir/audio0", "")?
+        assert step(mut w)? == (false, false)
+
+        assert hold(mut w, "$dir/video0")? == ((true, false), (true, true))
+        assert step(mut w)? == (true, false)
+        assert step(mut w)? == (false, false)
+
+        // A probe that closes before the second scan never counts.
+        {
+            let fd = std.sys.Fs.open("$dir/video0", .Truncate)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert step(mut w)? == (true, false)
+        }
+        assert step(mut w)? == (true, false)
+
+        {
+            let sh = std.sys.command("sh")
+            sh.args = ["-c", "exec sleep 60 > $dir/video1"]
+            let other = std.sys.spawn_io(sh, .{ stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false })?
+            defer other.abort()
+            while !std.sys.Fs.exists("$dir/video1")? {
+                std.time.sleep(std.time.millis(5))
+            }
+            assert step(mut w)? == (true, false)
+            assert step(mut w)? == (true, true)
+            assert step(mut w)? == (false, true)
+        }
+        assert step(mut w)? == (true, false)
+
+        std.sys.Fs.remove("$dir/video1")?
+        assert step(mut w)? == (true, false)
+    }
+}

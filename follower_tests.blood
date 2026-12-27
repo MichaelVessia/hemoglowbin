@@ -1,0 +1,88 @@
+namespace hemoglowbin.follower
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// Observes, then delivers whatever command comes due. Returns the command sent, if any.
+priv fn tick(mut s: State, camera: Camera, now: u64, outcome: Outcome) -> Option<hemoglowbin.protocol.Light> {
+    s = s.observe(camera, now)
+    let sent = s.command()
+    if sent.is_some() {
+        s = s.settle(outcome)
+    }
+    sent
+}
+
+test "at start the light is set to match the camera" {
+    let on = State.Start
+    assert tick(mut on, .Active, 0, .Delivered) == .Some(.On)
+    let off = State.Start
+    assert tick(mut off, .Idle, 0, .Delivered) == .Some(.Off)
+}
+
+test "a steady camera sends nothing, so a manual change during a call stays" {
+    let s = State.Start
+    let _ = tick(mut s, .Active, 0, .Delivered)
+    for t in 1..120 {
+        assert tick(mut s, .Active, t * SECOND, .Delivered) == .None
+    }
+    let idle = State.Start
+    let _ = tick(mut idle, .Idle, 0, .Delivered)
+    assert tick(mut idle, .Idle, 600 * SECOND, .Delivered) == .None
+}
+
+test "the light turns on at once when a camera starts" {
+    let s = State.Start
+    let _ = tick(mut s, .Idle, 0, .Delivered)
+    assert tick(mut s, .Active, SECOND, .Delivered) == .Some(.On)
+}
+
+test "the light turns off only after the camera is idle for 3 s" {
+    let s = State.Start
+    let _ = tick(mut s, .Active, 0, .Delivered)
+    assert tick(mut s, .Idle, 10 * SECOND, .Delivered) == .None
+    assert tick(mut s, .Idle, 12 * SECOND, .Delivered) == .None
+    assert tick(mut s, .Idle, 13 * SECOND - 1, .Delivered) == .None
+    assert tick(mut s, .Idle, 13 * SECOND, .Delivered) == .Some(.Off)
+    assert tick(mut s, .Idle, 14 * SECOND, .Delivered) == .None
+}
+
+test "a camera that comes back within 3 s causes no command" {
+    let s = State.Start
+    let _ = tick(mut s, .Active, 0, .Delivered)
+    assert tick(mut s, .Idle, SECOND, .Delivered) == .None
+    assert tick(mut s, .Active, 2 * SECOND, .Delivered) == .None
+    assert tick(mut s, .Idle, 3 * SECOND, .Delivered) == .None
+    assert tick(mut s, .Idle, 5 * SECOND, .Delivered) == .None
+    assert tick(mut s, .Idle, 6 * SECOND, .Delivered) == .Some(.Off)
+}
+
+test "a failed command is retried each tick until it succeeds" {
+    let s = State.Start
+    assert tick(mut s, .Active, 0, .Failed) == .Some(.On)
+    assert s == State.Active(.Failing)
+    assert tick(mut s, .Active, SECOND, .Failed) == .Some(.On)
+    assert tick(mut s, .Active, 2 * SECOND, .Delivered) == .Some(.On)
+    assert s == State.Active(.Done)
+    assert tick(mut s, .Active, 3 * SECOND, .Delivered) == .None
+}
+
+test "a failed command is dropped when the wanted state changes" {
+    let s = State.Start
+    assert tick(mut s, .Idle, 0, .Failed) == .Some(.Off)
+    assert tick(mut s, .Active, SECOND, .Delivered) == .Some(.On)
+    assert tick(mut s, .Active, 2 * SECOND, .Delivered) == .None
+}
+
+test "a failing on command keeps retrying while the camera cools down, then turns to off" {
+    let s = State.Start
+    assert tick(mut s, .Active, 0, .Failed) == .Some(.On)
+    assert tick(mut s, .Idle, SECOND, .Failed) == .Some(.On)
+    assert tick(mut s, .Idle, 4 * SECOND, .Delivered) == .Some(.Off)
+}
+
+test "the first failure is told apart from repeats" {
+    let s = State.Start.observe(.Active, 0)
+    assert s == State.Active(.Due)
+    assert s.settle(.Failed) == State.Active(.Failing)
+    assert s.settle(.Failed).settle(.Failed) == State.Active(.Failing)
+}

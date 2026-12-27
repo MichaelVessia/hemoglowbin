@@ -1,0 +1,95 @@
+/// When to switch the light. The only place that decides; it does no I/O.
+///
+/// The light follows camera transitions, never the light's own state, so a change the user
+/// makes by hand during a call stays until the camera next starts or stops.
+namespace hemoglowbin.follower
+
+/// How long the camera must stay idle before the light goes off. An app that hands over from one
+/// camera to another drops to idle for a moment; this keeps the light from blinking.
+pub const OFF_DELAY_NS: u64 = 3_000_000_000
+
+@derive(Copy, Eq, Show)
+pub enum Camera {
+    Active,
+    Idle,
+}
+
+/// Whether the light has the state the follower wants for it.
+@derive(Copy, Eq, Show)
+pub enum Delivery {
+    /// The light was set, or had no command to take.
+    Done,
+    /// A command is due.
+    Due,
+    /// The last attempt failed. The command is still due.
+    Failing,
+}
+
+@derive(Copy, Eq, Show)
+pub enum State {
+    /// Nothing seen yet.
+    Start,
+    /// A camera is on. The light should be on.
+    Active(Delivery),
+    /// No camera since `since`. The light stays on until `OFF_DELAY_NS` has passed.
+    Cooling { since: u64, delivery: Delivery },
+    /// No camera. The light should be off.
+    Idle(Delivery),
+}
+
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Delivered,
+    Failed,
+}
+
+/// Advances on one camera reading taken at monotonic time `now` (nanoseconds).
+pub fn State.observe(s: State, camera: Camera, now: u64) -> State {
+    match (s, camera) {
+        (.Start, .Active) => .Active(.Due),
+        (.Start, .Idle) => .Idle(.Due),
+        (.Active(d), .Active) => .Active(d),
+        (.Active(d), .Idle) => .Cooling { since: now, delivery: d },
+        (.Cooling { delivery, .. }, .Active) => .Active(delivery),
+        (.Cooling { since, delivery }, .Idle) => if now >= since + OFF_DELAY_NS {
+            .Idle(.Due)
+        } else {
+            .Cooling { since, delivery }
+        },
+        (.Idle(_), .Active) => .Active(.Due),
+        (.Idle(d), .Idle) => .Idle(d),
+    }
+}
+
+/// The command to send now, if any.
+pub fn State.command(s: State) -> Option<hemoglowbin.protocol.Light> {
+    let (want, d) = match s {
+        .Start => return .None,
+        .Active(d) => (hemoglowbin.protocol.Light.On, d),
+        .Cooling { delivery, .. } => (hemoglowbin.protocol.Light.On, delivery),
+        .Idle(d) => (hemoglowbin.protocol.Light.Off, d),
+    }
+    if d is .Done { .None } else { .Some(want) }
+}
+
+/// Whether the last attempt failed, so a repeat need not be reported again.
+pub fn State.failing(s: State) -> bool {
+    match s {
+        .Active(.Failing) | .Cooling { delivery: .Failing, .. } | .Idle(.Failing) => true,
+        _ => false,
+    }
+}
+
+/// Records how the command from `command` went.
+pub fn State.settle(s: State, outcome: Outcome) -> State {
+    let d: Delivery = match outcome {
+        .Delivered => .Done,
+        .Failed => .Failing,
+    }
+    match s {
+        .Start => .Start,
+        .Active(_) => .Active(d),
+        .Cooling { since, .. } => .Cooling { since, delivery: d },
+        .Idle(_) => .Idle(d),
+    }
+}

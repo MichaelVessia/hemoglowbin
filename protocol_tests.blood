@@ -1,0 +1,104 @@
+namespace hemoglowbin.protocol
+
+priv fn response(index: u8, count: u8, body: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(2)
+    b.push_byte(index)
+    b.push_byte(count)
+    b.push_byte(0)
+    b.push_u16_le(body.len().to_u16())
+    b.push_str(body)
+    b.resize(REPORT_LEN, 0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn read_reply(frames: Vec<Vec<u8>>) -> Option<str> fails { Error } {
+    let reply = Reply.new()
+    loop (i: u64 = 0) {
+        if i == frames.len() {
+            break .None
+        }
+        if reply.add(Frame.parse(frames[i])?)? is .Some(body) {
+            break .Some(body)
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn rejects(frames: Vec<Vec<u8>>) -> Option<Error> {
+    try { let _ = read_reply(frames)?; Option<Error>.None } catch { e => .Some(e) }
+}
+
+priv const SAMPLE: str = r#"{"numberOfLights":1,"lights":[{"on":1,"brightness":30,"temperature":143}]}"#
+
+test "a request is one 512-byte frame with header, payload and end mark" {
+    let f = encode(put_request(.Off))
+    let text = put_request(.Off)
+    assert f.len() == 512
+    assert f[0] == 2 && f[1] == 0 && f[2] == 1 && f[3] == 3
+    assert f[4].to_u64() == text.len() && f[5] == 0
+    assert f[6] == 'P' && f[6 + text.len() - 1] == '}'
+    assert f[6 + text.len()] == 3
+    assert f[6 + text.len() + 1] == 0 && f[511] == 0
+}
+
+test "requests change only the on field" {
+    assert put_request(.On) == r#"PUT /elgato/lights {"lights":[{"on":1}]}"#
+    assert put_request(.Off) == r#"PUT /elgato/lights {"lights":[{"on":0}]}"#
+    assert get_request() == "GET /elgato/lights"
+}
+
+test "a single-frame reply decodes to the light state" {
+    let body = read_reply([response(0, 1, SAMPLE)])? ?? ""
+    assert body == SAMPLE
+    assert parse_state(body)? == Light.On
+    assert parse_state(r#"{"lights":[{"on":0}]}"#)? == Light.Off
+}
+
+test "multi-frame replies join by index, in any order" {
+    let a = r#"{"numberOfLights":1,"lights":[{"on":0,"#
+    let b = r#""brightness":30,"#
+    let c = r#""temperature":143}]}"#
+    let want = "$a$b$c"
+    assert parse_state(want)? == Light.Off
+    assert read_reply([response(0, 3, a), response(1, 3, b), response(2, 3, c)])? == .Some(want.clone())
+    assert read_reply([response(2, 3, c), response(0, 3, a), response(1, 3, b)])? == .Some(want)
+    assert read_reply([response(0, 3, a), response(1, 3, b)])? == .None
+}
+
+test "malformed frames are rejected" {
+    let good = response(0, 1, SAMPLE)
+    let short: Vec<u8> = [2, 0, 1, 0, 0]
+    assert rejects([short]) == .Some(.Header)
+    let wrong_id = response(0, 1, SAMPLE)
+    wrong_id[0] = 1
+    assert rejects([wrong_id]) == .Some(.Header)
+    let echoed = response(0, 1, SAMPLE)
+    echoed[3] = 3
+    assert rejects([echoed]) == .Some(.Header)
+    let long = response(0, 1, SAMPLE)
+    long[4] = 255
+    long[5] = 1
+    assert rejects([long]) == .Some(.Length)
+    let cut = response(0, 1, SAMPLE)
+    cut.truncate(20)
+    assert rejects([cut]) == .Some(.Length)
+    assert rejects([response(1, 1, SAMPLE)]) == .Some(.Index)
+    assert rejects([response(0, 0, SAMPLE)]) == .Some(.Index)
+    assert rejects([response(0, 2, "a"), response(0, 2, "b")]) == .Some(.Index)
+    assert rejects([response(0, 2, "a"), response(1, 3, "b")]) == .Some(.Index)
+    let not_utf8 = response(0, 1, "ab")
+    not_utf8[6] = 255
+    assert rejects([not_utf8]) == .Some(.Body)
+    assert rejects([good]) == .None
+}
+
+priv fn body_error(body: str) -> Option<Error> {
+    try { let _ = parse_state(body)?; Option<Error>.None } catch { e => .Some(e) }
+}
+
+test "bodies without a valid on field are rejected" {
+    assert body_error("not json") == .Some(.Body)
+    assert body_error(r#"{"lights":[]}"#) == .Some(.Body)
+    assert body_error(r#"{"lights":[{"on":2}]}"#) == .Some(.Body)
+}

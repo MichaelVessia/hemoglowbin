@@ -1,0 +1,25 @@
+/// Whether any process is using a camera.
+namespace hemoglowbin.camera
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Unavailable,
+}
+
+/// What must be kept between readings. Only Linux uses it.
+pub struct Monitor {
+    priv watch: hemoglowbin.camera.linux.Watch
+}
+
+pub fn Monitor.new() -> Monitor {
+    Monitor { watch: hemoglowbin.camera.linux.Watch.new("/dev") }
+}
+
+pub fn Monitor.read(mut m: Monitor) -> hemoglowbin.follower.Camera needs { hemoglowbin.camera.macos.CoreMediaIo, hemoglowbin.camera.linux.Inotify, std.sys.Fs } fails { Error } {
+    let active = if std.os.target() is .MacOs {
+        hemoglowbin.camera.macos.active()?
+    } else {
+        m.watch.poll()?
+    }
+    if active { .Active } else { .Idle }
+}

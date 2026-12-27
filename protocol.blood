@@ -1,0 +1,125 @@
+/// The Key Light Neo's USB protocol: HTTP-like text requests carried in 512-byte HID reports.
+/// Everything here is pure. Bytes from the device are untrusted and checked before use.
+namespace hemoglowbin.protocol
+
+pub const REPORT_LEN: u64 = 512
+pub const MAX_REQUEST: u64 = 505
+priv const HEADER_LEN: u64 = 6
+priv const REPORT_ID: u8 = 2
+priv const REQUEST_MARK: u8 = 3
+
+@derive(Copy, Eq, Show)
+pub enum Light {
+    On,
+    Off,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Header,
+    Length,
+    Index,
+    Body,
+}
+
+/// One response frame: part `index` of `count`.
+pub struct Frame {
+    index: u8
+    count: u8
+    payload: Vec<u8>
+}
+
+/// Response frames collected by index until all `count` have arrived.
+pub struct Reply {
+    parts: Vec<Option<Vec<u8>>>
+    left: u64
+}
+
+pub fn get_request() -> str {
+    "GET /elgato/lights"
+}
+
+/// Sends only `on`. The light keeps the brightness and temperature it has.
+pub fn put_request(light: Light) -> str {
+    match light {
+        .On => r#"PUT /elgato/lights {"lights":[{"on":1}]}"#,
+        .Off => r#"PUT /elgato/lights {"lights":[{"on":0}]}"#,
+    }
+}
+
+/// One frame, exactly `REPORT_LEN` bytes, that carries the whole request.
+pub fn encode(request: str) -> Vec<u8> requires request.len() <= MAX_REQUEST {
+    let b = std.bytes.Bytes.with_capacity(REPORT_LEN)
+    b.push_byte(REPORT_ID)
+    b.push_byte(0)
+    b.push_byte(1)
+    b.push_byte(REQUEST_MARK)
+    b.push_u16_le(request.len().to_u16())
+    b.push_str(request)
+    b.push_byte(REQUEST_MARK)
+    b.resize(REPORT_LEN, 0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn Frame.parse(raw: [u8]) -> Frame fails { Error } {
+    if raw.len() < HEADER_LEN || raw[0] != REPORT_ID || raw[3] != 0 {
+        fail .Header
+    }
+    let index = raw[1]
+    let count = raw[2]
+    if index >= count {
+        fail .Index
+    }
+    let len = raw[4].to_u64() + raw[5].to_u64() * 256
+    if HEADER_LEN + len > raw.len() {
+        fail .Length
+    }
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(raw[HEADER_LEN..HEADER_LEN + len])
+    Frame { index, count, payload: std.bytes.Bytes.into_vec(move payload) }
+}
+
+pub fn Reply.new() -> Reply {
+    Reply { parts: [], left: 0 }
+}
+
+/// Adds one frame. Returns the joined body once every frame has arrived.
+pub fn Reply.add(mut reply: Reply, move frame: Frame) -> Option<str> fails { Error } {
+    let Frame { index, count, payload } = frame
+    if reply.parts.is_empty() {
+        reply.parts = Vec.filled(count.to_u64(), Option<Vec<u8>>.None)
+        reply.left = count.to_u64()
+    } else if reply.parts.len() != count.to_u64() {
+        fail .Index
+    }
+    let i = index.to_u64()
+    if reply.parts[i].is_some() {
+        fail .Index
+    }
+    let _ = std.Vec.replace(mut reply.parts, i, .Some(move payload)) ?? .None
+    reply.left -= 1
+    if reply.left > 0 {
+        return .None
+    }
+    let body = std.bytes.Bytes.new()
+    for part in reply.parts {
+        if part is .Some(bytes) {
+            body.push_bytes(bytes)
+        }
+    }
+    .Some(try { std.bytes.Bytes.into_str(move body)? } catch { std.Malformed { .. } => fail .Body })
+}
+
+/// Reads whether the first light is on from a `GET` or `PUT` response body.
+pub fn parse_state(body: str) -> Light fails { Error } {
+    let on = try {
+        std.json.Cursor.new(body).field("lights")?.index(0)?.field("on")?.as_u64()?
+    } catch {
+        std.json.Bad { .. } => fail .Body
+    }
+    match on {
+        0 => .Off,
+        1 => .On,
+        _ => fail .Body,
+    }
+}
