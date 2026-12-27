@@ -20,17 +20,24 @@ pub extern service Inotify {
     fn add(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
 }
 
+/// Scans in a row that found a holder. PipeWire and WirePlumber open video nodes for a moment to
+/// probe them, so one scan is not enough: active needs a second, fresh scan that agrees.
+@derive(Copy, Eq)
+priv enum Seen {
+    Never,
+    Once,
+    Twice,
+}
+
 pub linear struct Watch {
     priv dir: str
     priv fd: Option<std.os.Fd>
     priv stale: bool
-    /// Scans in a row that found a holder. PipeWire and WirePlumber open video nodes for a moment
-    /// to probe them, so one scan is not enough: active needs a second, fresh scan that agrees.
-    priv seen: u8
+    priv seen: Seen
 }
 
 pub fn Watch.new(dir: str) -> Watch {
-    Watch { dir: dir.clone(), fd: .None, stale: true, seen: 0 }
+    Watch { dir: dir.clone(), fd: .None, stale: true, seen: .Never }
 }
 
 pub fn Watch.close(move w: Watch) needs { std.os.Libc } {
@@ -54,16 +61,16 @@ pub fn Watch.poll(mut w: Watch) -> bool needs { Inotify, std.os.Libc, std.sys.Fs
 
 /// Whether the last scan can no longer be trusted.
 priv fn due(w: Watch) -> bool {
-    w.stale || w.seen == 1
+    w.stale || w.seen == .Once
 }
 
 priv fn active(w: Watch) -> bool {
-    w.seen == 2
+    w.seen == .Twice
 }
 
 priv fn record(mut w: Watch, found: bool) {
     w.stale = false
-    w.seen = if !found { 0 } else if w.seen == 0 { 1 } else { 2 }
+    w.seen = if !found { .Never } else if w.seen == .Never { .Once } else { .Twice }
 }
 
 /// Reads every pending event, opening the watch first if there is none. After a failure there is

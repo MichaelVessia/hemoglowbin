@@ -2,9 +2,9 @@ namespace hemoglowbin.follower
 
 priv const SECOND: u64 = 1_000_000_000
 
-/// Observes, then delivers whatever command comes due. Returns the command sent, if any.
+/// Observes at `now` nanoseconds, then delivers whatever command comes due. Returns the command sent, if any.
 priv fn tick(mut s: State, camera: Camera, now: u64, outcome: Outcome) -> Option<hemoglowbin.protocol.Light> {
-    s = s.observe(camera, now)
+    s = s.observe(camera, std.time.Instant { ns: now })
     let sent = s.command()
     if sent.is_some() {
         s = s.settle(outcome)
@@ -81,7 +81,7 @@ test "a failing on command keeps retrying while the camera cools down, then turn
 }
 
 test "the first failure is told apart from repeats" {
-    let s = State.Start.observe(.Active, 0)
+    let s = State.Start.observe(.Active, std.time.Instant { ns: 0 })
     assert s == State.Active(.Due)
     assert s.settle(.Failed) == State.Active(.Failing)
     assert s.settle(.Failed).settle(.Failed) == State.Active(.Failing)

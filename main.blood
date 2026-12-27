@@ -63,7 +63,7 @@ priv fn tick(mut f: Follow) needs { hemoglowbin.camera.Camera, hemoglowbin.light
     }
     f.reading = next
     let .Seen(camera) = next else { return }
-    f.state = f.state.observe(camera, std.sys.Clock.now())
+    f.state = f.state.observe(camera, std.time.Instant { ns: std.sys.Clock.now() })
     let .Some(light) = f.state.command() else { return }
     let outcome: hemoglowbin.follower.Outcome = try {
         let _ = hemoglowbin.light.Light.set(light)?

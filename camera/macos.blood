@@ -1,6 +1,12 @@
 /// Camera state from CoreMediaIO. Reading "running somewhere" needs no camera permission.
 namespace hemoglowbin.camera.macos
 
+/// A CMIOObjectID.
+@repr(transparent) @derive(Copy)
+pub struct Object {
+    priv id: u32
+}
+
 @repr(C) @derive(Copy)
 pub struct Address {
     priv selector: u32
@@ -8,7 +14,7 @@ pub struct Address {
     priv element: u32
 }
 
-priv const SYSTEM_OBJECT: u32 = 1
+priv const SYSTEM: Object = Object { id: 1 }
 /// kCMIOHardwarePropertyDevices ('dev#'), global scope ('glob'), main element.
 priv const DEVICES: Address = Address { selector: 0x64657623, scope: 0x676c6f62, element: 0 }
 /// kCMIODevicePropertyDeviceIsRunningSomewhere ('gone'), wildcard scope ('****') and element.
@@ -16,25 +22,25 @@ priv const RUNNING: Address = Address { selector: 0x676f6e65, scope: 0x2a2a2a2a,
 
 pub extern service CoreMediaIo {
     @target(os: "macos")
-    fn size(object: u32, address: Address, qualifier_size: u32, @ptr qualifier: Option<[u8]>, @ptr mut size: [u32]) -> i32 = "CMIOObjectGetPropertyDataSize"
+    fn size(object: Object, address: Address, qualifier_size: u32, @ptr qualifier: Option<[u8]>, @ptr mut size: [u32]) -> i32 = "CMIOObjectGetPropertyDataSize"
     @target(os: "macos")
-    fn data(object: u32, address: Address, qualifier_size: u32, @ptr qualifier: Option<[u8]>, size: u32, @ptr mut used: [u32], @ptr mut data: [u32]) -> i32 = "CMIOObjectGetPropertyData"
+    fn data(object: Object, address: Address, qualifier_size: u32, @ptr qualifier: Option<[u8]>, size: u32, @ptr mut used: [u32], @ptr mut data: [u32]) -> i32 = "CMIOObjectGetPropertyData"
 }
 
 pub fn active() -> bool needs { CoreMediaIo } fails { hemoglowbin.camera.Error } {
     let size: [u32; 1] = [0]
-    if CoreMediaIo.size(SYSTEM_OBJECT, DEVICES, 0, .None, mut size) != 0 {
+    if CoreMediaIo.size(SYSTEM, DEVICES, 0, .None, mut size) != 0 {
         fail .Unavailable
     }
     let ids: Vec<u32> = Vec.filled((size[0] / 4).to_u64(), 0)
     let used: [u32; 1] = [0]
-    if CoreMediaIo.data(SYSTEM_OBJECT, DEVICES, 0, .None, size[0], mut used, mut ids) != 0 {
+    if CoreMediaIo.data(SYSTEM, DEVICES, 0, .None, size[0], mut used, mut ids) != 0 {
         fail .Unavailable
     }
     // A camera can go away between the two calls, so trust the count of the second.
     for id in ids[0..(used[0] / 4).to_u64()] {
         let running: [u32; 1] = [0]
-        if CoreMediaIo.data(id, RUNNING, 0, .None, 4, mut used, mut running) == 0 && running[0] != 0 {
+        if CoreMediaIo.data(Object { id }, RUNNING, 0, .None, 4, mut used, mut running) == 0 && running[0] != 0 {
             return true
         }
     }

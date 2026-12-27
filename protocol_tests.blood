@@ -33,7 +33,7 @@ priv const SAMPLE: str = r#"{"numberOfLights":1,"lights":[{"on":1,"brightness":3
 
 test "a request is one 512-byte frame with header, payload and end mark" {
     let f = encode(put_request(.Off))
-    let text = put_request(.Off)
+    let text: str = put_request(.Off)
     assert f.len() == 512
     assert f[0] == 2 && f[1] == 0 && f[2] == 1 && f[3] == 3
     assert f[4].to_u64() == text.len() && f[5] == 0

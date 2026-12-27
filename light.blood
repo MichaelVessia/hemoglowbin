@@ -50,7 +50,7 @@ priv fn parse(body: str) -> hemoglowbin.protocol.Light fails { Error } {
     try { hemoglowbin.protocol.parse_state(body)? } catch { e => fail .Protocol(e) }
 }
 
-priv fn exchange(request: str) -> str needs { Hid } fails { Error } {
+priv fn exchange(request: hemoglowbin.protocol.Request) -> str needs { Hid } fails { Error } {
     if Hid.init() != 0 {
         fail .NotFound
     }

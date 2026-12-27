@@ -6,7 +6,7 @@ namespace hemoglowbin.follower
 
 /// How long the camera must stay idle before the light goes off. An app that hands over from one
 /// camera to another drops to idle for a moment; this keeps the light from blinking.
-pub const OFF_DELAY_NS: u64 = 3_000_000_000
+pub const OFF_DELAY: std.time.Duration = std.time.Duration { ns: 3_000_000_000 }
 
 @derive(Copy, Eq, Show)
 pub enum Camera {
@@ -31,8 +31,8 @@ pub enum State {
     Start,
     /// A camera is on. The light should be on.
     Active(Delivery),
-    /// No camera since `since`. The light stays on until `OFF_DELAY_NS` has passed.
-    Cooling { since: u64, delivery: Delivery },
+    /// No camera since `since`. The light stays on until `OFF_DELAY` has passed.
+    Cooling { since: std.time.Instant, delivery: Delivery },
     /// No camera. The light should be off.
     Idle(Delivery),
 }
@@ -43,15 +43,15 @@ pub enum Outcome {
     Failed,
 }
 
-/// Advances on one camera reading taken at monotonic time `now` (nanoseconds).
-pub fn State.observe(s: State, camera: Camera, now: u64) -> State {
+/// Advances on one camera reading taken at `now`.
+pub fn State.observe(s: State, camera: Camera, now: std.time.Instant) -> State {
     match (s, camera) {
         (.Start, .Active) => .Active(.Due),
         (.Start, .Idle) => .Idle(.Due),
         (.Active(d), .Active) => .Active(d),
         (.Active(d), .Idle) => .Cooling { since: now, delivery: d },
         (.Cooling { delivery, .. }, .Active) => .Active(delivery),
-        (.Cooling { since, delivery }, .Idle) => if now >= since + OFF_DELAY_NS {
+        (.Cooling { since, delivery }, .Idle) => if std.time.since(since, now).ns >= OFF_DELAY.ns {
             .Idle(.Due)
         } else {
             .Cooling { since, delivery }

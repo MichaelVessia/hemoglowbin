@@ -3,10 +3,13 @@
 namespace hemoglowbin.protocol
 
 pub const REPORT_LEN: u64 = 512
-pub const MAX_REQUEST: u64 = 505
+priv const MAX_REQUEST: u64 = 505
 priv const HEADER_LEN: u64 = 6
 priv const REPORT_ID: u8 = 2
 priv const REQUEST_MARK: u8 = 3
+
+/// Request text that fits in one frame.
+pub type Request = str where self.len() <= MAX_REQUEST
 
 @derive(Copy, Eq, Show)
 pub enum Light {
@@ -35,27 +38,28 @@ pub struct Reply {
     priv left: u64
 }
 
-pub fn get_request() -> str {
-    "GET /elgato/lights"
+pub fn get_request() -> Request {
+    Request("GET /elgato/lights")
 }
 
 /// Sends only `on`. The light keeps the brightness and temperature it has.
-pub fn put_request(light: Light) -> str {
+pub fn put_request(light: Light) -> Request {
     match light {
-        .On => r#"PUT /elgato/lights {"lights":[{"on":1}]}"#,
-        .Off => r#"PUT /elgato/lights {"lights":[{"on":0}]}"#,
+        .On => Request(r#"PUT /elgato/lights {"lights":[{"on":1}]}"#),
+        .Off => Request(r#"PUT /elgato/lights {"lights":[{"on":0}]}"#),
     }
 }
 
 /// One frame, exactly `REPORT_LEN` bytes, that carries the whole request.
-pub fn encode(request: str) -> Vec<u8> requires request.len() <= MAX_REQUEST {
+pub fn encode(request: Request) -> Vec<u8> {
+    let text: str = request
     let b = std.bytes.Bytes.with_capacity(REPORT_LEN)
     b.push_byte(REPORT_ID)
     b.push_byte(0)
     b.push_byte(1)
     b.push_byte(REQUEST_MARK)
-    b.push_u16_le(request.len().to_u16())
-    b.push_str(request)
+    b.push_u16_le(text.len().to_u16())
+    b.push_str(text)
     b.push_byte(REQUEST_MARK)
     b.resize(REPORT_LEN, 0)
     b.into_vec()
