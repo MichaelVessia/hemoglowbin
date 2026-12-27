@@ -9,7 +9,7 @@ priv fn response(index: u8, count: u8, body: str) -> Vec<u8> {
     b.push_u16_le(body.len().to_u16())
     b.push_str(body)
     b.resize(REPORT_LEN, 0)
-    std.bytes.Bytes.into_vec(move b)
+    b.into_vec()
 }
 
 priv fn read_reply(frames: Vec<Vec<u8>>) -> Option<str> fails { Error } {
@@ -26,7 +26,7 @@ priv fn read_reply(frames: Vec<Vec<u8>>) -> Option<str> fails { Error } {
 }
 
 priv fn rejects(frames: Vec<Vec<u8>>) -> Option<Error> {
-    try { let _ = read_reply(frames)?; Option<Error>.None } catch { e => .Some(e) }
+    (try read_reply(frames)).err()
 }
 
 priv const SAMPLE: str = r#"{"numberOfLights":1,"lights":[{"on":1,"brightness":30,"temperature":143}]}"#
@@ -94,7 +94,7 @@ test "malformed frames are rejected" {
 }
 
 priv fn body_error(body: str) -> Option<Error> {
-    try { let _ = parse_state(body)?; Option<Error>.None } catch { e => .Some(e) }
+    (try parse_state(body)).err()
 }
 
 test "bodies without a valid on field are rejected" {

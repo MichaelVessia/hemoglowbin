@@ -1,8 +1,10 @@
 Package {
     name: "hemoglowbin"
     entry: "hemoglowbin.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    test_caps: [.Process]
     ffi: Ffi {
-        symbols: ["hid_*", "CMIO*", "inotify_*", "read", "close"]
+        symbols: ["hid_*", "CMIO*", "inotify_*"]
         macos: Link { libs: ["hidapi"], frameworks: ["CoreMediaIO", "CoreFoundation"] }
         linux: Link { libs: ["hidapi-hidraw"] }
     }

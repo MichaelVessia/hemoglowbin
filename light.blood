@@ -64,7 +64,7 @@ priv fn exchange(request: str) -> str needs { Hid } fails { Error } {
     }
     let reply = hemoglowbin.protocol.Reply.new()
     let buf: Vec<u8> = Vec.filled(hemoglowbin.protocol.REPORT_LEN, 0)
-    while true {
+    loop {
         let n = Hid.read_timeout(device, mut buf, READ_TIMEOUT_MS)
         if n == 0 {
             fail .Timeout
@@ -81,5 +81,4 @@ priv fn exchange(request: str) -> str needs { Hid } fails { Error } {
             return body
         }
     }
-    fail .Read
 }

@@ -4,17 +4,18 @@ namespace hemoglowbin
 priv const USAGE: str = "usage: hemoglowbin run | status | on | off"
 
 /// The real camera and light, with the C libraries they call.
-bundle Devices = {
+priv bundle Devices = {
     hemoglowbin.camera.Camera.Live,
     hemoglowbin.camera.macos.CoreMediaIo,
     hemoglowbin.camera.linux.Inotify,
     hemoglowbin.light.Light.Live,
     hemoglowbin.light.Hid,
+    std.os.Libc,
 }
 
 /// The last camera reading, kept to log only changes.
 @derive(Copy, Eq, Show)
-enum Reading {
+priv enum Reading {
     Start,
     Seen(hemoglowbin.follower.Camera),
     Broken,
@@ -22,9 +23,9 @@ enum Reading {
 
 /// What `run` keeps from one tick to the next.
 @derive(Copy)
-struct Follow {
-    state: hemoglowbin.follower.State
-    reading: Reading
+priv struct Follow {
+    priv state: hemoglowbin.follower.State
+    priv reading: Reading
 }
 
 priv fn read_camera() -> Reading needs { hemoglowbin.camera.Camera } {
@@ -112,7 +113,12 @@ pub fn main() -> u8 {
                 run()
                 0
             },
-            "status" => status() ?? 1,
+            "status" => try { status()? } catch {
+                e => {
+                    std.sys.Stdio.eprintln("status: $e")
+                    1
+                }
+            },
             "on" => switch(.On),
             "off" => switch(.Off),
             _ => {

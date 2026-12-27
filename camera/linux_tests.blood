@@ -1,7 +1,7 @@
 namespace hemoglowbin.camera.linux
 
 priv fn event(mask: u32, name: [u8]) -> Vec<u8> {
-    let e: Vec<u8> = Vec.new()
+    let e: Vec<u8> = []
     e.push_u32_le(1)
     e.push_u32_le(mask)
     e.push_u32_le(0)
@@ -26,27 +26,30 @@ test "lost events count as a change" {
 }
 
 test "active needs two scans that agree, idle needs one" {
-    let w = Watch.new("/dev")
-    record(mut w, true)
-    assert !active(w) && due(w)
-    record(mut w, true)
-    assert active(w) && !due(w)
-    record(mut w, false)
-    assert !active(w) && !due(w)
-    record(mut w, true)
-    record(mut w, false)
-    assert !active(w) && !due(w)
+    provide { std.os.Libc } {
+        let w = Watch.new("/dev")
+        defer w.close()
+        record(mut w, true)
+        assert !active(w) && due(w)
+        record(mut w, true)
+        assert active(w) && !due(w)
+        record(mut w, false)
+        assert !active(w) && !due(w)
+        record(mut w, true)
+        record(mut w, false)
+        assert !active(w) && !due(w)
+    }
 }
 
 /// Reads events, scans if one is due, and returns (scanned, active).
-priv fn step(mut w: Watch) -> (bool, bool) needs { Inotify, std.sys.Fs } fails { hemoglowbin.camera.Error } {
+priv fn step(mut w: Watch) -> (bool, bool) needs { Inotify, std.os.Libc, std.sys.Fs } fails { hemoglowbin.camera.Error } {
     drain(mut w)?
     let scanned = due(w)
     (scanned, w.poll()?)
 }
 
 /// Holds `path` open in this process while the watch takes two steps.
-priv fn hold(mut w: Watch, path: str) -> ((bool, bool), (bool, bool)) needs { Inotify, std.sys.Fs } fails { hemoglowbin.camera.Error, std.sys.IoError } {
+priv fn hold(mut w: Watch, path: str) -> ((bool, bool), (bool, bool)) needs { Inotify, std.os.Libc, std.sys.Fs } fails { hemoglowbin.camera.Error, std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Truncate)?
     defer std.sys.Fs.close_quiet(move fd)
     let first = step(mut w)?
@@ -55,11 +58,12 @@ priv fn hold(mut w: Watch, path: str) -> ((bool, bool), (bool, bool)) needs { In
 // The "devices" are plain files: the watch only sees their names and who holds them open.
 @target(os: "linux") @timeout(ms: 10000)
 test "a node held by this or another process is seen, with no scan while nothing changes" {
-    provide { std.sys.Host, Inotify } {
+    provide { std.sys.Host, std.os.Libc, Inotify } {
         let tmp = std.r#test.TempDir.with_prefix("hemoglowbin-dev-")?
         defer tmp.close()?
         let dir = std.sys.Fs.resolve(tmp.path())?
         let w = Watch.new(dir)
+        defer w.close()
         assert step(mut w)? == (true, false)
         assert step(mut w)? == (false, false)
 

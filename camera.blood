@@ -11,15 +11,20 @@ pub service Camera {
 }
 
 /// Asks CoreMediaIO on macOS, and watches the video nodes in /dev on Linux.
-pub layer Camera.Live: Camera needs { hemoglowbin.camera.macos.CoreMediaIo, hemoglowbin.camera.linux.Inotify, std.sys.Fs } {
+pub layer Camera.Live: Camera needs { hemoglowbin.camera.macos.CoreMediaIo, hemoglowbin.camera.linux.Inotify, std.os.Libc, std.sys.Fs } {
     /// What Linux keeps between readings.
-    let watch: std.sync.Shared<std.sync.Mutex<hemoglowbin.camera.linux.Watch>> = std.sync.Shared.new_mutex(hemoglowbin.camera.linux.Watch.new("/dev"))
+    let watch: Shared<Mutex<hemoglowbin.camera.linux.Watch>> = Shared.new_mutex(hemoglowbin.camera.linux.Watch.new("/dev"))
+    defer release(move watch)
     fn read() -> hemoglowbin.follower.Camera fails { Error } {
         let active = if std.os.target() is .MacOs {
             hemoglowbin.camera.macos.active()?
         } else {
-            std.sync.Shared.with_mutex(watch) { mut w => w.poll()? }
+            Shared.with_mutex(watch) { mut w => w.poll()? }
         }
         if active { .Active } else { .Idle }
     }
+}
+
+priv fn release(move watch: Shared<Mutex<hemoglowbin.camera.linux.Watch>>) needs { std.os.Libc } {
+    Shared.release_mutex_with(move watch) { move w => hemoglowbin.camera.linux.Watch.close(move w) }
 }
